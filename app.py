@@ -72,7 +72,7 @@ st.markdown(BASE_CSS, unsafe_allow_html=True)
 st.title("🔎 Consultas rápidas")
 st.caption("Tarjetas horizontales y responsive — sin tablas ni gráficos.")
 
-file = st.file_uploader("Subir Excel", type=["xlsx", "xls"])
+file = st.file_uploader("Subir Excel (.xlsx o .xls)", type=None, accept_multiple_files=False)
 
 # ===========================
 # Helpers
