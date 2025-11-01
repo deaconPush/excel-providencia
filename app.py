@@ -1,9 +1,10 @@
 import mimetypes
 import streamlit as st
 import pandas as pd
-import math
+from pathlib import Path
 import html as html_escape  # para escapar valores
 
+# Asegurar tipos mime comunes en móviles
 mimetypes.add_type("application/vnd.ms-excel", ".xls")
 mimetypes.add_type("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ".xlsx")
 
@@ -72,31 +73,33 @@ st.markdown(BASE_CSS, unsafe_allow_html=True)
 st.title("🔎 Consultas rápidas")
 st.caption("Tarjetas horizontales y responsive — sin tablas ni gráficos.")
 
-file = st.file_uploader("Subir Excel (.xlsx o .xls)", type=None, accept_multiple_files=False)
-
 # ===========================
 # Helpers
 # ===========================
 def find_col(df, candidates):
+    """Encuentra columna por nombre exacto/variantes o 'contiene'."""
     cols_l = {c.lower(): c for c in df.columns}
     for cand in candidates:
-        if cand.lower() in cols_l: return cols_l[cand.lower()]
+        if cand.lower() in cols_l:
+            return cols_l[cand.lower()]
     for c in df.columns:
-        if any(k.lower() in c.lower() for k in candidates): return c
+        if any(k.lower() in c.lower() for k in candidates):
+            return c
     return None
 
 def parse_date_safe(s):
-    if pd.isna(s): return pd.NaT
+    if pd.isna(s): 
+        return pd.NaT
     return pd.to_datetime(s, errors="coerce", dayfirst=True)
 
 # Colores accesibles por estado
 def status_color(text):
     t = str(text).upper()
-    if "APROB" in t: return "#16A34A"                        # verde
+    if "APROB" in t: return "#16A34A"                           # verde
     if any(k in t for k in ["ANUL","RECH","DEVUEL"]): return "#DC2626"  # rojo
     if any(k in t for k in ["CONCL","COORD"]): return "#EA580C"         # naranja
     if any(k in t for k in ["RECIB","NOTIFIC","DESPACH"]): return "#2563EB" # azul
-    return "#475569"                                         # gris
+    return "#475569"                                             # gris
 
 def kpi_grid_html(items):
     parts = ['<div class="kpi-grid">']
@@ -132,27 +135,48 @@ def cards_grid_html(items, color_by_label=True):
     return ''.join(parts)
 
 def render_html_grid(html_str):
-    # markdown (no components) → altura auto, 100% responsive
     st.markdown(html_str, unsafe_allow_html=True)
+
+def read_uploaded_any(f):
+    """Lectura server-side para móvil (xlsx/xls; opcional csv)."""
+    if not f:
+        return None
+    ext = Path(getattr(f, "name", "")).suffix.lower()
+    if ext == ".xlsx":
+        return pd.read_excel(f, engine="openpyxl")
+    if ext == ".xls":
+        return pd.read_excel(f, engine="xlrd")
+    # Si querés habilitar CSV, descomenta:
+    # if ext == ".csv":
+    #     return pd.read_csv(f, encoding="utf-8", sep=None, engine="python")
+    st.error("Formato no soportado. Subí un archivo .xlsx o .xls.")
+    st.stop()
 
 # ===========================
 # App
 # ===========================
-if file:
-    df = pd.read_excel(file)
+# Uploader sin filtro de tipos (mejor en Android/iOS); valida server-side
+file = st.file_uploader("Subir .xlsx / .xls", type=None, accept_multiple_files=False)
 
+if file:
+    df = read_uploaded_any(file)
+
+    # Mapear columnas (separando Supervisor y Fiscal)
     col_status      = find_col(df, ["ultimo status", "último status", "status"])
     col_rif         = find_col(df, ["RIF", "rif"])
     col_nombre      = find_col(df, ["nombre del contribuyente", "contribuyente", "nombre"])
     col_anio_prov   = find_col(df, ["año de providencia", "anio de providencia", "ano de providencia", "año", "anio"])
     col_fecha_notif = find_col(df, ["fecha de notificacion", "fecha notificación", "fecha_notificacion", "notificación", "notificacion"])
-    col_supervisor  = find_col(df, ["Nombre del Supervisor", "Supervisor", "Fiscal", "Nombre del Fiscal"])
+    col_programa    = find_col(df, ["programa", "program"])
+    # columnas independientes
+    col_supervisor  = find_col(df, ["nombre del supervisor", "supervisor"])
+    col_fiscal      = find_col(df, ["nombre del fiscal", "fiscal"])
 
     # 1) Casos por "último status"
     st.markdown('<div class="h1">1) Casos por "último status"</div>', unsafe_allow_html=True)
     st.markdown('<div class="hr"></div>', unsafe_allow_html=True)
 
-    if col_status is None:
+    if not col_status:
         st.warning("No se encontró una columna equivalente a **'ultimo status'**.")
     else:
         serie = df[col_status].dropna().astype(str)
@@ -169,30 +193,15 @@ if file:
         items = [{"label": name, "value": f"{qty}", "extra": f"Participación: {(qty/total*100 if total else 0):.1f}%"} for name, qty in vc.items()]
         render_html_grid(cards_grid_html(items, color_by_label=True))
 
-    # 2) Consulta por RIF (lista o escribir)
+    # 2) Consulta por RIF (solo seleccionar de la lista) + Programa
     st.markdown('<div class="h1" style="margin-top:10px">2) Consulta por RIF</div>', unsafe_allow_html=True)
     st.markdown('<div class="hr"></div>', unsafe_allow_html=True)
 
-    if col_rif is None:
+    if not col_rif:
         st.info("No se encontró columna **RIF** en el archivo.")
     else:
         rif_uniques_sorted = sorted(df[col_rif].dropna().astype(str).str.strip().unique().tolist())
-        modo = st.radio("Modo de búsqueda", ["Seleccionar de la lista", "Escribir (coincidencia parcial)"], horizontal=True, key="rif_mode")
-
-        selected_rif = None
-        if modo == "Seleccionar de la lista":
-            selected_rif = st.selectbox("Elegí un RIF", rif_uniques_sorted, index=None, placeholder="Buscar o seleccionar…")
-        else:
-            rif_text = st.text_input("Escribe parte del RIF (coincidencia parcial)")
-            if rif_text:
-                matches = [r for r in rif_uniques_sorted if rif_text.strip().lower() in r.lower()]
-                if len(matches) == 0:
-                    st.warning("No hay coincidencias para ese texto.")
-                elif len(matches) == 1:
-                    selected_rif = matches[0]
-                    st.caption(f"1 coincidencia: **{selected_rif}**")
-                else:
-                    selected_rif = st.selectbox("Coincidencias encontradas", matches, index=None, placeholder="Elegir RIF…")
+        selected_rif = st.selectbox("Elegí un RIF", rif_uniques_sorted, index=None, placeholder="Buscar o seleccionar…")
 
         if selected_rif:
             tmp = df.copy()
@@ -213,21 +222,22 @@ if file:
                     {"label":"Año de providencia", "value": str(r[col_anio_prov] if col_anio_prov else "-")},
                     {"label":"Último status", "value": str(r[col_status] if col_status else "-")},
                     {"label":"Fecha de notificación", "value": str(r[col_fecha_notif] if col_fecha_notif else "-")},
+                    {"label":"Programa", "value": str(r[col_programa] if col_programa else "-")},
                 ]
-                # neutro en RIF
+                # Neutro en RIF
                 render_html_grid(cards_grid_html(items, color_by_label=False))
 
-    # 3) Casos por Supervisor/Fiscal
-    st.markdown('<div class="h1" style="margin-top:10px">3) Casos por Supervisor/Fiscal</div>', unsafe_allow_html=True)
+    # 3) Casos por Supervisor (sección independiente)
+    st.markdown('<div class="h1" style="margin-top:10px">3) Casos por Supervisor</div>', unsafe_allow_html=True)
     st.markdown('<div class="hr"></div>', unsafe_allow_html=True)
 
-    if col_supervisor is None or col_status is None:
-        st.info("Falta columna de **Supervisor/Fiscal** o **último status**.")
+    if not col_supervisor or not col_status:
+        st.info("Falta columna de **Supervisor** o **último status**.")
     else:
         sup_list = sorted(df[col_supervisor].dropna().astype(str).unique().tolist())
-        sel = st.selectbox("Elegí un Supervisor/Fiscal", ["Seleccionar"] + sup_list)
-        if sel != "Seleccionar":
-            sdf = df[df[col_supervisor].astype(str) == sel]
+        sel_sup = st.selectbox("Supervisor", ["Seleccionar"] + sup_list, key="sel_sup")
+        if sel_sup != "Seleccionar":
+            sdf = df[df[col_supervisor].astype(str) == sel_sup]
             serie = sdf[col_status].dropna().astype(str)
             vc = serie.value_counts()
             total_sup = int(serie.shape[0])
@@ -241,6 +251,31 @@ if file:
 
             items = [{"label": name, "value": f"{qty}", "extra": f"Participación: {(qty/total_sup*100 if total_sup else 0):.1f}%"} for name, qty in vc.items()]
             render_html_grid(cards_grid_html(items, color_by_label=True))
+
+    # 4) Casos por Fiscal (sección independiente)
+    st.markdown('<div class="h1" style="margin-top:10px">4) Casos por Fiscal</div>', unsafe_allow_html=True)
+    st.markdown('<div class="hr"></div>', unsafe_allow_html=True)
+
+    if not col_fiscal or not col_status:
+        st.info("Falta columna de **Fiscal** o **último status**.")
+    else:
+        fis_list = sorted(df[col_fiscal].dropna().astype(str).unique().tolist())
+        sel_fis = st.selectbox("Fiscal", ["Seleccionar"] + fis_list, key="sel_fis")
+        if sel_fis != "Seleccionar":
+            fdf = df[df[col_fiscal].astype(str) == sel_fis]
+            serie_f = fdf[col_status].dropna().astype(str)
+            vcf = serie_f.value_counts()
+            total_f = int(serie_f.shape[0])
+
+            render_html_grid(kpi_grid_html([
+                ("Total casos", f"{total_f:,}"),
+                ("Status únicos", f"{vcf.shape[0]}"),
+                ("Top status", f"{(vcf.index[0] if not vcf.empty else '-')}"),
+                ("% del Top", f"{(vcf.iloc[0]/total_f*100 if total_f and not vcf.empty else 0):.1f}%"),
+            ]))
+
+            items_f = [{"label": name, "value": f"{qty}", "extra": f"Participación: {(qty/total_f*100 if total_f else 0):.1f}%"} for name, qty in vcf.items()]
+            render_html_grid(cards_grid_html(items_f, color_by_label=True))
 
 else:
     st.info("Sube un Excel para comenzar.")
